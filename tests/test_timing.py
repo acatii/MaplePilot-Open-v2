@@ -29,9 +29,18 @@ class FakeClock:
         self.now += seconds
 
 
+class _NeverTrip:
+    """永不触发的中断源：仅用于满足「sources 必填」约束。"""
+
+    def poll(self) -> InterruptReason | None:
+        return None
+
+
 def test_completes_without_interrupt() -> None:
     clock = FakeClock()
-    reason = wait_interruptible(0.21, clock=clock.monotonic, sleeper=clock.sleep)
+    reason = wait_interruptible(
+        0.21, sources=[_NeverTrip()], clock=clock.monotonic, sleeper=clock.sleep
+    )
 
     assert reason is None
     assert clock.sleeps, "应当发生短睡眠"
@@ -92,7 +101,9 @@ def test_cancel_event_aborts() -> None:
     cancel = threading.Event()
     cancel.set()
 
-    result = wait_interruptible(1.0, cancel=cancel, clock=clock.monotonic, sleeper=clock.sleep)
+    result = wait_interruptible(
+        1.0, sources=[_NeverTrip()], cancel=cancel, clock=clock.monotonic, sleeper=clock.sleep
+    )
     assert result is InterruptReason.CANCELLED
     assert clock.sleeps == []
 
@@ -100,15 +111,34 @@ def test_cancel_event_aborts() -> None:
 def test_rejects_unsafe_tick() -> None:
     clock = FakeClock()
     with pytest.raises(ValueError):
-        wait_interruptible(1.0, tick=0.0, clock=clock.monotonic, sleeper=clock.sleep)
+        wait_interruptible(
+            1.0, sources=[_NeverTrip()], tick=0.0, clock=clock.monotonic, sleeper=clock.sleep
+        )
     with pytest.raises(ValueError):
-        wait_interruptible(1.0, tick=0.2, clock=clock.monotonic, sleeper=clock.sleep)
+        wait_interruptible(
+            1.0, sources=[_NeverTrip()], tick=0.2, clock=clock.monotonic, sleeper=clock.sleep
+        )
 
 
 def test_zero_and_negative_duration() -> None:
     clock = FakeClock()
-    assert wait_interruptible(0.0, clock=clock.monotonic, sleeper=clock.sleep) is None
+    assert (
+        wait_interruptible(
+            0.0, sources=[_NeverTrip()], clock=clock.monotonic, sleeper=clock.sleep
+        )
+        is None
+    )
     assert clock.sleeps == []
 
     with pytest.raises(ValueError):
-        wait_interruptible(-0.1, clock=clock.monotonic, sleeper=clock.sleep)
+        wait_interruptible(
+            -0.1, sources=[_NeverTrip()], clock=clock.monotonic, sleeper=clock.sleep
+        )
+
+
+def test_empty_sources_is_rejected() -> None:
+    """**安全门禁**：空 sources 必须报错，绝不能退化成普通 sleep。"""
+    clock = FakeClock()
+    with pytest.raises(ValueError, match="sources 不能为空"):
+        wait_interruptible(1.0, sources=[], clock=clock.monotonic, sleeper=clock.sleep)
+    assert clock.sleeps == [], "报错时不应发生任何睡眠"

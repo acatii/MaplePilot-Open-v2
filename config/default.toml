@@ -118,13 +118,16 @@ micro_pause_max = 0.09
 #
 # 这些参数决定"什么时候松手"。松早了走不到位，松晚了冲过头。
 # 默认值来自 AI3 实测标定，**改动前请先跑真机验证**。
-push_accel = 1500.0        # 推力加速度 world px/s^2
-drag_accel = 900.0         # 地面阻力加速度 world px/s^2
-max_speed = 125.0          # 满速基准 world px/s
-speed_percent = 103.0      # 移速百分比（装备/技能影响）
+# 【2026-12-01 废弃】下面三项不再参与主循环刹车决策。
+# 速度一律来自被动实测（loop.motion_engine.PassiveSpeedEstimator），
+# 保留字段只为兼容旧配置文件；新配置可忽略它们。
+push_accel = 1500.0        # [废弃] 推力加速度 world px/s^2
+drag_accel = 900.0         # [废弃] 地面阻力加速度 world px/s^2
+max_speed = 125.0          # [废弃] 满速基准 world px/s
+speed_percent = 100.0      # 移速百分比（默认 100 = 人工基准，不跟个人装备）
 input_delay = 0.025        # 输入延迟补偿（秒）
 control_period = 0.016     # 控制周期（秒），每帧重新预测
-velocity_alpha = 0.4       # 速度 EMA 平滑系数
+velocity_alpha = 0.2       # 速度 EMA 系数（新样本权重）：0.8 旧 + 0.2 新
 
 # 单次"持续按住"调用上限（秒）。超时强制松开重新定位，
 # 避免长距离盲走。看门狗在此之上再加 0.5 秒余量兜底。

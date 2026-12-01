@@ -31,12 +31,14 @@ from dataclasses import dataclass
 from typing import Final
 
 from core.config import AppConfig
+from decision.scene_tuner import SceneTuner
 from input.backend import InputBackend, ScreenBounds
 from input.factory import BACKEND_SOFTWARE, BackendConfig, create_backend
 from input.key_state import DEFAULT_AXIS_GROUPS, KeyStateManager
 
-# 运动物理参数与闭环上限的构造入口。放在这里是为了让脚本只依赖 wiring，
+# 运动控制参数与闭环上限的构造入口。放在这里是为了让脚本只依赖 wiring，
 # 不必自己去 import runner 的内部结构（保持分层）。
+from loop.motion_engine import MotionEngine, MotionProfile, PassiveSpeedEstimator
 from loop.runner import LoopLimits, MotionConfig  # noqa: E402
 from safety.validator import RateLimitConfig, SafetyValidator
 from safety.watchdog import KeyWatchdog, WatchdogConfig
@@ -69,6 +71,10 @@ class RuntimeWiring:
     watchdog: KeyWatchdog
     #: 本次装配用到的配置来源快照（审计用）。
     config_source: str
+    #: 动态刹车引擎（被动测速 + 刹车距离），主循环直接使用。
+    motion_engine: MotionEngine | None = None
+    #: 分场景档位学习器（带磁盘熔断状态），主循环动作选择使用。
+    scene_tuner: SceneTuner | None = None
 
     def describe(self) -> str:
         """人类可读描述，供启动日志使用。"""
@@ -213,6 +219,8 @@ def wire_runtime(
         key_state=key_state,
         watchdog=watchdog,
         config_source=_describe_source(config),
+        motion_engine=build_motion_engine(config),
+        scene_tuner=build_scene_tuner(config),
     )
     LOGGER.info("运行时装配完成：%s", wiring.describe())
     return wiring
@@ -230,13 +238,39 @@ def build_motion_config(config: AppConfig) -> MotionConfig:
     """
     section = config.motion
     return MotionConfig(
-        push_accel=float(section.push_accel),
-        drag_accel=float(section.drag_accel),
-        max_speed=float(section.max_speed),
-        speed_percent=float(section.speed_percent),
         input_delay=float(section.input_delay),
-        velocity_alpha=float(section.velocity_alpha),
+        control_period=float(section.control_period),
+        max_sustain_seconds=float(section.max_sustain_seconds),
+        stuck_timeout_s=float(section.stuck_timeout_s),
+        stuck_eps_px=float(section.stuck_eps_px),
+        escape_reverse_s=float(section.escape_reverse_s),
+        fine_tolerance_px=float(section.fine_tolerance_px),
+        fine_press_s=float(section.fine_press_s),
+        fine_release_s=float(section.fine_release_s),
     )
+
+
+def build_motion_engine(config: AppConfig) -> MotionEngine:
+    """按配置创建动态刹车引擎（被动测速 + 动态刹车距离）。
+
+    速度不再来自 ``push_accel`` / ``drag_accel`` / ``max_speed`` 这些写死常量，
+    而是由 ``PassiveSpeedEstimator`` 在真机运行中被动实测。
+    """
+    section = config.motion
+    return MotionEngine(
+        PassiveSpeedEstimator(),
+        MotionProfile(latency=float(section.input_delay)),
+    )
+
+
+def build_scene_tuner(config: AppConfig) -> SceneTuner:
+    """按配置创建带磁盘熔断状态的档位学习器。
+
+    冷却状态写入 ``<root>/.tmp/scene_tuner_state.json``（相对路径，不写死本机路径），
+    因此重启进程也无法绕过 5 分钟冷却。
+    """
+    state_path = config.root / ".tmp" / "scene_tuner_state.json"
+    return SceneTuner(state_path=state_path)
 
 
 def build_loop_limits(config: AppConfig) -> LoopLimits:

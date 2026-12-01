@@ -35,13 +35,15 @@ from __future__ import annotations
 import logging
 import math
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Final, Protocol, runtime_checkable
 
 from behavior.input_humanizer import InputHumanizer
 from behavior.rope_climber import ClimbDirection, RopeLatch
 from capture.provider import CaptureProvider, Frame
+from core.timing import InterruptSource
+from decision.scene_tuner import SceneTuner
 from decision.strategy import Decision, RouteStrategy
 from input.backend import InputBackend, InputBackendError
 from input.key_state import KeyStateManager
@@ -58,6 +60,13 @@ from spatial.coordinate import Coordinate
 from spatial.minimap_map import MinimapMapError, MinimapToWorldMapper, NotCalibratedError
 from spatial.path_latch import PathLatch
 
+from .idle import MIN_COMBAT_FREE_SECONDS, IdleController
+from .motion_engine import (
+    CleanWindowGate,
+    MotionEngine,
+    MotionProfile,
+    PassiveSpeedEstimator,
+)
 from .position_tracker import PositionTracker, PositionTrackerConfig
 
 LOGGER = logging.getLogger(__name__)
@@ -171,7 +180,7 @@ DEFAULT_DRAG_ACCEL: Final[float] = 900.0
 #: 满速基准（world px/s）。实际速度 = 该值 * speed_percent / 100。
 DEFAULT_MAX_SPEED: Final[float] = 125.0
 #: 移速百分比（装备/技能影响）。103 是 AI3 的默认值。
-DEFAULT_SPEED_PERCENT: Final[float] = 103.0
+DEFAULT_SPEED_PERCENT: Final[float] = 100.0
 #: 输入延迟补偿（秒）。按键发出到游戏响应之间的延迟，AI3 取 25ms。
 DEFAULT_INPUT_DELAY: Final[float] = 0.025
 #: 控制周期（秒）。主循环每帧重新评估的间隔，AI3 取 10ms。
@@ -202,7 +211,7 @@ DEFAULT_FINE_RELEASE_SECONDS: Final[float] = 0.045
 
 #: 速度估计的 EMA 平滑系数。新观测权重，越小越平滑但越滞后。
 #: 实测我们的量化精度只有 15.85 world/px，差分求速度噪声大，取 0.4 平衡。
-DEFAULT_VELOCITY_EMA_ALPHA: Final[float] = 0.4
+DEFAULT_VELOCITY_EMA_ALPHA: Final[float] = 0.2
 
 
 class LoopError(RuntimeError):
@@ -341,6 +350,21 @@ class MotionConfig:
     input_delay: float = DEFAULT_INPUT_DELAY
     #: 速度估计的 EMA 系数。
     velocity_alpha: float = DEFAULT_VELOCITY_EMA_ALPHA
+    # --- 以下为 2026-12-01 新增的操作参数，供 motion_engine / 主循环使用 ---
+    #: 控制周期（秒）。
+    control_period: float = DEFAULT_CONTROL_PERIOD
+    #: 单次"持续按住"调用上限（秒）。
+    max_sustain_seconds: float = DEFAULT_MAX_SUSTAIN_SECONDS
+    #: 卡死判定时间阈值（秒）。
+    stuck_timeout_s: float = DEFAULT_STUCK_TIMEOUT_SECONDS
+    #: 卡死判定位移阈值（小地图像素）。
+    stuck_eps_px: float = DEFAULT_STUCK_EPS_PX
+    #: 脱困第一级反向走动时长（秒）。
+    escape_reverse_s: float = DEFAULT_ESCAPE_REVERSE_SECONDS
+    #: 精调容差（小地图像素）与点按时长（秒）。
+    fine_tolerance_px: float = DEFAULT_FINE_TOLERANCE_PX
+    fine_press_s: float = DEFAULT_FINE_PRESS_SECONDS
+    fine_release_s: float = DEFAULT_FINE_RELEASE_SECONDS
 
     def __post_init__(self) -> None:
         for name in ("push_accel", "drag_accel", "max_speed", "speed_percent"):
@@ -359,6 +383,25 @@ class MotionConfig:
             raise LoopError(
                 f"MotionConfig.velocity_alpha 必须落在 (0, 1]，实际：{self.velocity_alpha}"
             )
+        for name in (
+            "control_period",
+            "max_sustain_seconds",
+            "stuck_timeout_s",
+            "fine_tolerance_px",
+            "fine_press_s",
+            "fine_release_s",
+        ):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise LoopError(f"MotionConfig.{name} 必须是数值，实际：{value!r}")
+            if not math.isfinite(float(value)) or float(value) <= 0.0:
+                raise LoopError(f"MotionConfig.{name} 必须为正的有限值，实际：{value!r}")
+        for name in ("stuck_eps_px", "escape_reverse_s"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise LoopError(f"MotionConfig.{name} 必须是数值，实际：{value!r}")
+            if not math.isfinite(float(value)) or float(value) < 0.0:
+                raise LoopError(f"MotionConfig.{name} 不能为负，实际：{value!r}")
 
     @property
     def v_max(self) -> float:
@@ -860,6 +903,12 @@ class ClosedLoopRunner:
         sustain: bool = False,
         use_physical_model: bool = False,
         tracker_config: PositionTrackerConfig | None = None,
+        motion_engine: MotionEngine | None = None,
+        tuner: SceneTuner | None = None,
+        idle_controller: IdleController | None = None,
+        sample_gate: CleanWindowGate | None = None,
+        hp_reader: Callable[[Frame], float | None] | None = None,
+        interrupt_sources: Iterable[InterruptSource] = (),
     ) -> None:
         if not isinstance(capture, CaptureProvider):
             raise LoopError(f"capture 必须是 CaptureProvider，实际：{type(capture).__name__}")
@@ -900,6 +949,23 @@ class ClosedLoopRunner:
             raise LoopError(
                 f"motion 必须是 MotionConfig 或 None，实际：{type(motion).__name__}"
             )
+        if motion_engine is not None and not isinstance(motion_engine, MotionEngine):
+            raise LoopError(
+                f"motion_engine 必须是 MotionEngine 或 None，实际：{type(motion_engine).__name__}"
+            )
+        if tuner is not None and not isinstance(tuner, SceneTuner):
+            raise LoopError(f"tuner 必须是 SceneTuner 或 None，实际：{type(tuner).__name__}")
+        if idle_controller is not None and not isinstance(idle_controller, IdleController):
+            raise LoopError(
+                f"idle_controller 必须是 IdleController 或 None，"
+                f"实际：{type(idle_controller).__name__}"
+            )
+        if sample_gate is not None and not isinstance(sample_gate, CleanWindowGate):
+            raise LoopError(
+                f"sample_gate 必须是 CleanWindowGate 或 None，实际：{type(sample_gate).__name__}"
+            )
+        if hp_reader is not None and not callable(hp_reader):
+            raise LoopError(f"hp_reader 必须可调用或 None，实际：{type(hp_reader).__name__}")
         # keymap：语义名 -> 物理键名。**脱困键必须从这里读**。
         #
         # 【2026-11-29 真机事故】旧代码用模块级常量 DEFAULT_JUMP_KEY="space"
@@ -978,6 +1044,25 @@ class ClosedLoopRunner:
             use_physical_model=bool(use_physical_model),
             tracker_config=tracker_config,
         )
+        # ============ 动态刹车 / 档位学习 / 空闲等待（2026-12-01 P0 接入） ============
+        #
+        # 主循环 `_drive_until_brake` 的刹车决策已改走 MotionEngine：
+        # 速度由 PassiveSpeedEstimator 被动实测，刹车距离动态计算，
+        # 不再依赖 1500/900/125 这些写死的物理常量。
+        self._motion_config = MotionConfig() if motion is None else motion
+        if motion_engine is None:
+            motion_engine = MotionEngine(
+                PassiveSpeedEstimator(),
+                MotionProfile(latency=float(self._motion_config.input_delay)),
+            )
+        self._motion_engine = motion_engine
+        self._speed_estimator = motion_engine.estimator
+        # 干净窗口（四条件）与档位学习器：采样与动作选择都走它们。
+        self._sample_gate = CleanWindowGate() if sample_gate is None else sample_gate
+        self._tuner = tuner
+        self._idle = idle_controller
+        self._hp_reader = hp_reader
+        self._interrupt_sources = tuple(interrupt_sources)
         # 是否启用"持续按住 + 预测刹车"（方案 B）。
         #
         # 默认 False：既有 40+ 个闭环测试基于"一次按键 = 走一步"的旧模型，
@@ -1036,6 +1121,45 @@ class ClosedLoopRunner:
         """最低可接受置信度。"""
         return self._min_confidence
 
+    @property
+    def motion_engine(self) -> MotionEngine:
+        """动态刹车引擎（主循环实际使用，供测试与诊断）。"""
+        return self._motion_engine
+
+    @property
+    def speed_estimator(self) -> PassiveSpeedEstimator:
+        """被动测速器（供测试与诊断）。"""
+        return self._speed_estimator
+
+    def _read_hp(self, frame: Frame) -> float | None:
+        """读取血量比例；未注入读取器或读取失败时返回 None（按未知处理）。"""
+        if self._hp_reader is None:
+            return None
+        try:
+            return self._hp_reader(frame)
+        except Exception as exc:  # noqa: BLE001 - 血条读取失败不能拖垮主循环
+            LOGGER.warning("血条读取失败，按未知处理：%s", exc)
+            return None
+
+    def _maybe_idle(self) -> None:
+        """到达后的空档等待走 IdleController（可中断，绝不阻塞）。
+
+        未注入空闲控制器或未提供中断源时直接跳过——不允许退化成普通 sleep。
+        """
+        if self._idle is None or not self._interrupt_sources:
+            return
+        try:
+            result = self._idle.idle(
+                on_ground=True,
+                mobs_in_view=False,
+                combat_free_seconds=MIN_COMBAT_FREE_SECONDS,
+                sources=self._interrupt_sources,
+            )
+        except ValueError as exc:
+            LOGGER.warning("空闲等待被跳过：%s", exc)
+            return
+        LOGGER.info("空闲等待结束：%s", result)
+
     def run(self, goal: Coordinate) -> ClosedLoopResult:
         """闭环走向 goal：每按一次键都必须用新截图验证结果。"""
         if not isinstance(goal, Coordinate):
@@ -1047,6 +1171,13 @@ class ClosedLoopRunner:
         if not self._mapper.calibrated:
             LOGGER.warning("小地图 -> world 坐标未标定，拒绝执行闭环：%s", self._mapper)
             return self._stop(False, STOP_NOT_CALIBRATED, steps, None)
+
+        # ============ 动作选择接入 SceneTuner ============
+        # 每次运行先选一个刹车档位（0.85B ~ 1.15B），并注入 MotionEngine。
+        if self._tuner is not None:
+            factor = self._tuner.select(now=self._clock())
+            self._motion_engine.set_brake_coefficient(factor)
+            LOGGER.info("本次运行刹车档位：%.2fB（1.0B 基准永不冷却）", factor)
 
         fix: _Fix | None = None
         stuck_streak = 0
@@ -1340,6 +1471,9 @@ class ClosedLoopRunner:
 
             if not stuck:
                 stuck_streak = 0
+                # 干净地走动了 -> 给当前档位正奖励（score = 0.7*旧 + 0.3*新）。
+                if self._tuner is not None:
+                    self._tuner.update(1.0)
                 steps.append(
                     self._make_step(
                         index,
@@ -1379,6 +1513,9 @@ class ClosedLoopRunner:
             # 参考 A 项目跳跃微操：连续按左却 X 不减小，常见原因是脚下有台阶/
             # 斜坡边缘，先向上跨越再继续走，比盲目小跳更省动作也更像人。
             stuck_streak += 1
+            # 卡住 = 当前档位失败一次；连续 3 次触发 5 分钟冷却并落盘。
+            if self._tuner is not None:
+                self._tuner.record_failure(now=self._clock())
             LOGGER.warning(
                 "第 %d 次循环检测到卡住：world=%s 小地图位移=%.2fpx（连续第 %d 次）",
                 index,
@@ -1793,7 +1930,6 @@ class ClosedLoopRunner:
         - 单次调用累计按住不超过 max_key_hold_seconds（看门狗兜底）；
         - 定位失败立即松开并抛出，绝不在看不见位置时继续按住。
         """
-        config = self._motion.config
         period = DEFAULT_CONTROL_PERIOD
         max_hold = float(DEFAULT_MAX_SUSTAIN_SECONDS)
         held_total = 0.0
@@ -1805,6 +1941,7 @@ class ClosedLoopRunner:
         max_iters = int(max(1.0, max_hold / period) * 4) + 8
         iters = 0
         last_x: float | None = None
+        last_now: float | None = None
         same_x_frames = 0
         # 运动模型用的时间轴：以注入 sleep 的累计量推进，保证测试可控。
         sim_now = self._clock()
@@ -1829,10 +1966,13 @@ class ClosedLoopRunner:
                 ).x)
                 now = sim_now
 
+                # 瞬时速度：被动测速还没攒够干净样本时用它兜底，不是写死常量。
+                instant = 0.0
+                if last_x is not None and last_now is not None and now > last_now:
+                    instant = abs(current_x - last_x) / (now - last_now)
+
                 # **无进展保护**：若连续若干帧位置完全没变（测试替身、
                 # 或角色真的被墙挡住），不要空转到 2 秒上限。
-                # 真机上一帧没动可能只是量化，但连续 8 帧（约 128ms）
-                # 完全同值就说明这一轮驱动推不动，交给外层卡死判定处理。
                 if current_x == last_x:
                     same_x_frames += 1
                     if same_x_frames >= 8:
@@ -1849,27 +1989,50 @@ class ClosedLoopRunner:
                         return held_total
                 else:
                     same_x_frames = 0
-                    last_x = current_x
+                last_x = current_x
+                last_now = now
 
-                motion = self._motion.decide(
-                    current_x=current_x,
-                    target_x=target_x,
-                    now=now,
-                    tolerance=max(1.0, float(config.v_max) * period),
+                # ============ 动态刹车：全部交给 motion_engine ============
+                #
+                # 不再读取 1500/900/125 推导的 v_max：
+                #   - 速度来自 PassiveSpeedEstimator 被动实测（EMA 0.8 旧 + 0.2 新）；
+                #   - 只有干净窗口（Y 未变 / X 单调 / 未跳 / 未掉血）才喂 EMA；
+                #   - 刹车距离 = v*latency + v²/(2a)，由 MotionEngine 动态计算。
+                error = target_x - current_x
+                direction = 1 if error >= 0.0 else -1
+                distance = abs(error)
+                snapshot = self._key_state.snapshot() if self._key_state is not None else None
+                jump_pressed = snapshot is not None and "jump" in getattr(
+                    snapshot, "pressed_semantic", ()
                 )
+                window = self._sample_gate.observe(
+                    minimap_x=position.minimap_x,
+                    minimap_y=position.minimap_y,
+                    direction=direction,
+                    jump_pressed=jump_pressed,
+                    hp_ratio=self._read_hp(frame),
+                )
+                self._speed_estimator.update(
+                    direction=direction, x=current_x, now=now, clean=window.clean
+                )
+                ema_speed = self._speed_estimator.speed
+                speed = ema_speed if ema_speed is not None else instant
+                tolerance = max(1.0, float(speed) * period)
 
-                if motion.key is None:
-                    # 预测到会越过目标（或已在刹车）-> 松手，让惯性滑行。
+                if distance <= tolerance or self._motion_engine.should_release(
+                    distance, speed=speed
+                ):
+                    # 预测到松手后会停在目标处（或已越过）-> 松手滑行。
                     LOGGER.info(
-                        "第 %d 次循环：x=%.1f v=%.1f 预测停车点=%.1f 目标=%.1f "
-                        "-> 松手滑行（%s，已按住 %.0fms）",
+                        "第 %d 次循环：x=%.1f v=%.1f 目标=%.1f 刹车距离=%.1f "
+                        "-> 松手滑行（已按住 %.0fms，干净窗口=%s）",
                         index,
                         current_x,
-                        motion.velocity,
-                        motion.stop_x,
+                        speed,
                         target_x,
-                        motion.reason,
+                        self._motion_engine.brake_distance(speed),
                         held_total * 1000.0,
+                        window.clean,
                     )
                     if pressed_key is not None:
                         self._release_semantic(pressed_key)
@@ -1877,7 +2040,7 @@ class ClosedLoopRunner:
                     return held_total
 
                 # 需要继续按住：按方向键（幂等 sync，不会重复按）。
-                semantic = "right" if motion.key == "right" else "left"
+                semantic = "right" if direction > 0 else "left"
                 if pressed_key != semantic:
                     if pressed_key is not None:
                         self._release_semantic(pressed_key)
@@ -1983,6 +2146,9 @@ class ClosedLoopRunner:
             self._key_state.release_all(reason=f"闭环结束：{reason}")
         except Exception as exc:  # noqa: BLE001 - 收尾路径不能掩盖原始结束原因
             LOGGER.warning("闭环结束时释放按键失败：%s", exc)
+        # 到达目的地后，把「空档等待」交给 IdleController（可中断、拟人化）。
+        if arrived:
+            self._maybe_idle()
         LOGGER.info("闭环结束：arrived=%s reason=%s iterations=%d", arrived, reason, len(steps))
         return ClosedLoopResult(
             arrived=arrived,

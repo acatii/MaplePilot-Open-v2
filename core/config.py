@@ -473,13 +473,17 @@ class MotionConfig:
     默认值来自 AI3 实测标定。
     """
 
+    # 【2026-12-01 废弃】push_accel / drag_accel / max_speed 不再参与主循环刹车，
+    # 速度一律来自被动实测（loop.motion_engine）。字段保留仅为兼容旧配置文件。
     push_accel: float = 1500.0
     drag_accel: float = 900.0
     max_speed: float = 125.0
-    speed_percent: float = 103.0
+    #: 移速百分比。默认 100（人工基准），不跟随任何个人的装备加成。
+    speed_percent: float = 100.0
     input_delay: float = 0.025
     control_period: float = 0.016
-    velocity_alpha: float = 0.4
+    #: 速度 EMA 系数（新样本权重）：统一 0.8 旧 + 0.2 新。
+    velocity_alpha: float = 0.2
     #: 单次"持续按住"调用上限（秒）。
     max_sustain_seconds: float = 2.0
     #: 卡死判定时间阈值（秒）。对标 AI3 settings.py:127 的 stuck_s = 2.5。
@@ -1173,7 +1177,7 @@ def _build_motion(merged: Mapping[str, Any]) -> MotionConfig:
         drag_accel=float(_require_float(table.get("drag_accel", 900.0), "motion.drag_accel")),
         max_speed=float(_require_float(table.get("max_speed", 125.0), "motion.max_speed")),
         speed_percent=float(
-            _require_float(table.get("speed_percent", 103.0), "motion.speed_percent")
+            _require_float(table.get("speed_percent", 100.0), "motion.speed_percent")
         ),
         input_delay=float(
             _require_float(table.get("input_delay", 0.025), "motion.input_delay")
@@ -1182,7 +1186,7 @@ def _build_motion(merged: Mapping[str, Any]) -> MotionConfig:
             _require_float(table.get("control_period", 0.016), "motion.control_period")
         ),
         velocity_alpha=float(
-            _require_float(table.get("velocity_alpha", 0.4), "motion.velocity_alpha")
+            _require_float(table.get("velocity_alpha", 0.2), "motion.velocity_alpha")
         ),
         max_sustain_seconds=float(
             _require_float(

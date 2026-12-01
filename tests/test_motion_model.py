@@ -31,30 +31,30 @@ from loop.runner import (
 
 
 def test_v_max_matches_ai3_calibration() -> None:
-    """满速 = 125 * 103 / 100 = 128.75 world px/s（AI3 world_filter.py:76-90）。"""
+    """满速 = 125 * 100 / 100 = 125 world px/s（默认移速 100，不跟个人装备）。"""
     config = MotionConfig()
-    assert config.v_max == pytest.approx(128.75)
+    assert config.v_max == pytest.approx(125.0)
 
 
 def test_predicted_stop_lead_matches_research_report() -> None:
-    """满速松手的超前量必须是 12.43 world px（调研报告第三节的实测值）。
+    """满速松手的超前量：v=125 时为 11.81 world px（旧测速器兼容路径）。
 
     这个数字是三段之和：
-      v*input_delay = 128.75 * 0.025 = 3.22
-      v^2/(2*drag)  = 128.75^2 / 1800 = 9.21
-    合计 12.43 world px ≈ 0.784 小地图像素。
+      v*input_delay = 125 * 0.025 = 3.125
+      v^2/(2*drag)  = 125^2 / 1800 = 8.681
+    合计 11.806 world px ≈ 0.745 小地图像素。
     """
     config = MotionConfig()
     estimator = VelocityEstimator(config)
     lead = estimator.predicted_stop(0.0, config.v_max)
-    assert lead == pytest.approx(12.43, abs=0.02)
+    assert lead == pytest.approx(11.81, abs=0.02)
 
 
 def test_brake_seconds_matches_physics() -> None:
-    """满速刹车时长 = 128.75/900 + 0.025 = 0.168s（AI3 movement_control.py:77）。"""
+    """满速刹车时长 = 125/900 + 0.025 ≈ 0.164s（旧测速器兼容路径）。"""
     config = MotionConfig()
     estimator = VelocityEstimator(config)
-    assert estimator.brake_seconds(config.v_max) == pytest.approx(0.1681, abs=0.001)
+    assert estimator.brake_seconds(config.v_max) == pytest.approx(0.1639, abs=0.001)
 
 
 def test_defaults_are_the_documented_ones() -> None:
@@ -63,7 +63,7 @@ def test_defaults_are_the_documented_ones() -> None:
     assert config.push_accel == DEFAULT_PUSH_ACCEL == 1500.0
     assert config.drag_accel == DEFAULT_DRAG_ACCEL == 900.0
     assert config.max_speed == DEFAULT_MAX_SPEED == 125.0
-    assert config.speed_percent == DEFAULT_SPEED_PERCENT == 103.0
+    assert config.speed_percent == DEFAULT_SPEED_PERCENT == 100.0
     assert config.velocity_alpha == DEFAULT_VELOCITY_EMA_ALPHA
 
 

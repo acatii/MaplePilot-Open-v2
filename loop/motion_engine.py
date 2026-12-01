@@ -8,11 +8,13 @@
 
 采样规则（来自任务书，必须逐条满足）
 ====================================
-1. 按住**同向**方向键连续滑动 ≥ 0.5 秒，或累计位移 ≥ 3 像素，才结算一次。
+1. 按住**同向**方向键连续滑动 ≥ 0.5 秒，或累计位移 ≥ 50 像素，才结算一次。
 2. ``v_sample = abs(x_end - x_start) / dt``。
 3. ``v_ema = 0.8 * v_ema + 0.2 * v_sample``，再硬钳位到 ``[v_min, v_max]``。
 4. 结算时若 ``abs(dx) < 2px``，判定疑似撞墙，**丢弃样本**，绝不把 0 喂进 EMA。
-5. 只有干净样本（未掉血、未卡死、帧率正常）才允许更新 EMA。
+5. 只有干净样本才允许更新 EMA。干净 = 四条同时满足：
+   小地图 Y 轴未变、X 轴单调移动、未按跳跃键、血条无下降
+   （见 ``CleanWindowGate``）。缺一条直接丢弃，宁可慢一点也不用脏数据。
 
 物理参数不写死
 ==============
@@ -34,10 +36,25 @@ EMA_ALPHA: float = 0.2
 
 #: 结算门槛。
 MIN_HOLD_SECONDS: float = 0.5
-SETTLE_DISTANCE_PX: float = 3.0
+#: 提前结算所需的累计位移（小地图 world 像素）。
+#:
+#: 【2026-12-01 修正】旧值 3.0 全部是量化噪声：小地图 1 像素约等于
+#: 15.85 world 单位，3 world 像素连一个量化格都不到。改为 50.0 后，
+#: 只有真正跨过若干量化格才提前结算，避免把噪声喂进 EMA。
+SETTLE_DISTANCE_PX: float = 50.0
 
 #: 撞墙判据：位移小于该值即丢弃样本。
 WALL_DISTANCE_PX: float = 2.0
+
+#: EMA 异常值过滤：新样本落在旧均值的 [0.5x, 2.0x] 之外即视为异常并丢弃。
+ANOMALY_LOW_RATIO: float = 0.5
+ANOMALY_HIGH_RATIO: float = 2.0
+
+#: 「干净窗口」判定：小地图 Y 轴允许的抖动（小地图像素）。
+Y_STABLE_EPS_PX: float = 0.5
+
+#: 「干净窗口」判定：血量下降的容差（比例）。
+HP_DROP_EPS: float = 1e-6
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,6 +213,13 @@ class PassiveSpeedEstimator:
         velocity = abs(delta) / elapsed
         if velocity <= 0:
             return SpeedSample(0.0, delta, elapsed, False, "non_positive")
+        # EMA 异常值过滤：避免被击退、瞬移、量化跳格带飞。
+        # 首次采样没有基线，直接采纳；之后只在 [0.5x, 2.0x] 区间内更新。
+        if self._v_ema is not None and (
+            velocity > self._v_ema * ANOMALY_HIGH_RATIO
+            or velocity < self._v_ema * ANOMALY_LOW_RATIO
+        ):
+            return SpeedSample(0.0, delta, elapsed, False, "outlier")
         if self._v_ema is None:
             self._v_ema = min(max(velocity, self._v_min), self._v_max)
         else:
@@ -221,6 +245,11 @@ class MotionEngine:
     def profile(self) -> MotionProfile:
         """当前运动参数包。"""
         return self._profile
+
+    @property
+    def estimator(self) -> PassiveSpeedEstimator:
+        """底层被动测速器（主循环每帧喂观测用）。"""
+        return self._estimator
 
     @property
     def speed(self) -> float | None:
@@ -261,3 +290,88 @@ class MotionEngine:
         if distance_to_target < 0:
             raise ValueError(f"距离不能为负：{distance_to_target}")
         return distance_to_target <= self.brake_distance(speed)
+
+
+@dataclass(frozen=True, slots=True)
+class CleanWindow:
+    """一次「干净窗口」判定结果。"""
+
+    clean: bool
+    reasons: tuple[str, ...] = ()
+
+    def __bool__(self) -> bool:
+        """便于直接 ``if gate.observe(...):``。"""
+        return self.clean
+
+
+class CleanWindowGate:
+    """判定当前采样窗口是否干净（四条件同时满足）。
+
+    四条件（任务书指定，缺一不可）：
+
+    1. **小地图 Y 轴未变**：纵向抖动说明在跳跃 / 走台阶 / 被击退；
+    2. **X 轴单调移动**：按住向右却往左飘，说明被击退或撞墙反弹；
+    3. **未按跳跃键**：跳跃期间水平速度不可信；
+    4. **血条无下降**：掉血说明挨打，采样窗口已被污染。
+
+    本类只做判定，不碰输入、不碰随机数，便于单测。
+    """
+
+    def __init__(
+        self,
+        *,
+        y_epsilon: float = Y_STABLE_EPS_PX,
+        hp_epsilon: float = HP_DROP_EPS,
+    ) -> None:
+        if y_epsilon < 0 or hp_epsilon < 0:
+            raise ValueError("干净窗口容差不能为负")
+        self._y_epsilon = y_epsilon
+        self._hp_epsilon = hp_epsilon
+        self.reset()
+
+    def reset(self) -> None:
+        """开始一个新窗口（换向 / 重测时调用）。"""
+        self._prev_x: float | None = None
+        self._prev_y: float | None = None
+        self._prev_hp: float | None = None
+
+    def observe(
+        self,
+        *,
+        minimap_x: float,
+        minimap_y: float,
+        direction: int,
+        jump_pressed: bool,
+        hp_ratio: float | None,
+    ) -> CleanWindow:
+        """喂一帧观测，返回本帧是否满足干净条件。
+
+        ``hp_ratio`` 为 None 表示没有血条读数——**不能证明未掉血**，
+        因此判为不干净（宁可丢弃样本，也不用无法验证的数据）。
+        """
+        if direction not in (-1, 0, 1):
+            raise ValueError(f"direction 只能是 -1/0/1：{direction}")
+        reasons: list[str] = []
+
+        if self._prev_y is None:
+            reasons.append("no_baseline")
+        elif abs(float(minimap_y) - self._prev_y) > self._y_epsilon:
+            reasons.append("y_moved")
+
+        if direction == 0:
+            reasons.append("no_direction")
+        elif self._prev_x is not None and direction * (float(minimap_x) - self._prev_x) <= 0.0:
+            reasons.append("x_not_monotonic")
+
+        if jump_pressed:
+            reasons.append("jumping")
+
+        if hp_ratio is None:
+            reasons.append("hp_unknown")
+        elif self._prev_hp is not None and float(hp_ratio) < self._prev_hp - self._hp_epsilon:
+            reasons.append("hp_dropped")
+
+        self._prev_x = float(minimap_x)
+        self._prev_y = float(minimap_y)
+        self._prev_hp = None if hp_ratio is None else float(hp_ratio)
+        return CleanWindow(clean=not reasons, reasons=tuple(reasons))

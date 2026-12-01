@@ -129,3 +129,25 @@ def test_default_random_source_is_enabled() -> None:
     """不注入 rng 时也要能正常选档（拟人化默认开启）。"""
     tuner = SceneTuner()
     assert tuner.select(now=0.0) in tuner.tiers
+
+
+def test_cooldown_persists_across_restart(tmp_path) -> None:
+    """熔断冷却必须落盘：重启进程不能绕过 5 分钟冷却。"""
+    path = tmp_path / "scene_tuner_state.json"
+    wall = [1000.0]
+    tuner = SceneTuner(
+        rng=StubRng(), state_path=path, wall_clock=lambda: wall[0]
+    )
+    for _ in range(3):
+        tuner.record_failure(factor=0.95, now=10.0)
+    assert path.is_file()
+
+    # 模拟重启：墙上时钟只过了 10 秒，剩余冷却约 290 秒。
+    wall[0] += 10.0
+    revived = SceneTuner(
+        rng=StubRng(), state_path=path, wall_clock=lambda: wall[0]
+    )
+    assert revived.is_available(0.95, now=0.0) is False
+    assert revived.is_available(0.95, now=291.0) is True
+    # 1.0B 基准档永远可用，重启也不受影响。
+    assert revived.is_available(1.0, now=0.0) is True

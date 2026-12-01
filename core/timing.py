@@ -20,10 +20,13 @@
 from __future__ import annotations
 
 import enum
+import logging
 import threading
 import time
 from collections.abc import Callable, Iterable
 from typing import Protocol
+
+LOGGER = logging.getLogger(__name__)
 
 #: 单次原生 sleep 的硬上限（秒）。超过它的等待必须拆成多段并轮询中断源。
 MAX_ATOMIC_SLEEP: float = 0.05
@@ -86,13 +89,16 @@ def _poll_sources(sources: Iterable[InterruptSource]) -> InterruptReason | None:
 def wait_interruptible(
     seconds: float,
     *,
-    sources: Iterable[InterruptSource] = (),
+    sources: Iterable[InterruptSource],
     cancel: threading.Event | None = None,
     tick: float = 0.02,
     clock: Callable[[], float] = time.monotonic,
     sleeper: Callable[[float], None] = time.sleep,
 ) -> InterruptReason | None:
     """等待 ``seconds`` 秒，期间可被中断源或取消事件打断。
+
+    ``sources`` 是**必填**参数：空列表直接报错，绝不允许退化成普通 sleep。
+    宁可让调用方显式承认「我没有中断源」，也不要静默失去急停能力。
 
     返回 None 表示完整等完；返回 ``InterruptReason`` 表示被提前打断。
     ``clock`` / ``sleeper`` 仅用于测试注入；生产环境保持默认值即可。
@@ -102,10 +108,17 @@ def wait_interruptible(
     if tick <= 0 or tick > MAX_ATOMIC_SLEEP:
         raise ValueError(f"tick 必须落在 (0, {MAX_ATOMIC_SLEEP}]：{tick}")
 
+    source_tuple = tuple(sources)
+    if not source_tuple:
+        LOGGER.warning("wait_interruptible 收到空 sources，拒绝退化为普通 sleep")
+        raise ValueError(
+            "sources 不能为空：所有业务等待必须至少挂一个中断源（F12 / 失焦 / 低血）"
+        )
+
     if cancel is not None and cancel.is_set():
         return InterruptReason.CANCELLED
 
-    reason = _poll_sources(sources)
+    reason = _poll_sources(source_tuple)
     if reason is not None:
         return reason
 
@@ -116,7 +129,7 @@ def wait_interruptible(
             return None
         if cancel is not None and cancel.is_set():
             return InterruptReason.CANCELLED
-        reason = _poll_sources(sources)
+        reason = _poll_sources(source_tuple)
         if reason is not None:
             return reason
         sleeper(min(remaining, tick))

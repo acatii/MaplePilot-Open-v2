@@ -98,7 +98,6 @@ from loop.layered_locator import (  # noqa: E402
     LayeredSelfLocator,
     LayeredSelfLocatorAdapter,
 )
-from loop.position_tracker import PositionTrackerConfig  # noqa: E402
 from loop.runner import (  # noqa: E402
     DEFAULT_ARRIVAL_TOLERANCE,
     MAX_ITERATIONS,
@@ -110,6 +109,8 @@ from loop.runner import (  # noqa: E402
 )
 from loop.wiring import (  # noqa: E402
     build_motion_config,
+    build_motion_engine,
+    build_scene_tuner,
     wire_runtime,
 )
 from perception.self_locator import (  # noqa: E402
@@ -264,16 +265,6 @@ def parse_minimap_box(text: str | None) -> tuple[int, int, int, int] | None:
     return (left, top, width, height)
 
 
-def _build_tracker_config(args: argparse.Namespace) -> PositionTrackerConfig | None:
-    """按 CLI 参数构造物理积分跟踪器配置（仅 --use-physical-model 生效）。"""
-    if not getattr(args, "use_physical_model", False):
-        return None
-    step = getattr(args, "measurement_step_px", None)
-    if step is None:
-        return PositionTrackerConfig()
-    return PositionTrackerConfig(measurement_step_px=float(step))
-
-
 def build_mapper(args: argparse.Namespace) -> tuple[object, str]:
     """按命令行参数构造坐标换算器，返回 (mapper, 说明)。"""
     if args.use_calibration_table:
@@ -322,14 +313,6 @@ def main(argv: list[str] | None = None) -> int:
         help=(
             "启用方案 B：持续按住 + 预测刹车（顺滑移动）。"
             "默认关闭，走旧的定长脉冲路径。"
-        ),
-    )
-    parser.add_argument(
-        "--use-physical-model",
-        action="store_true",
-        help=(
-            "决策 1：测速改用 PositionTracker（物理积分 + 稀疏量化校正），"
-            "替代默认的差分 + EMA。默认关闭，保持与历史行为一致，便于 A/B 对比。"
         ),
     )
     parser.add_argument(
@@ -639,13 +622,14 @@ def main(argv: list[str] | None = None) -> int:
             keymap={
                 str(name): str(key) for name, key in app_config.input.keymap.items()
             },
-            # 运动物理参数（方案 B）。
+            # 运动控制参数（不含写死的游戏物理常量）。
             motion=build_motion_config(app_config),
             # 是否启用"持续按住 + 预测刹车"。
             sustain=bool(args.sustain),
-            # 决策 1：物理积分测速（默认关闭，便于 A/B 对比）。
-            use_physical_model=bool(args.use_physical_model),
-            tracker_config=_build_tracker_config(args),
+            # 动态刹车引擎：速度被动实测，刹车距离动态计算。
+            motion_engine=build_motion_engine(app_config),
+            # 分场景档位学习器：动作选择 + 熔断冷却（状态落盘）。
+            tuner=build_scene_tuner(app_config),
         )
         try:
             result = runner.run(args.goal)

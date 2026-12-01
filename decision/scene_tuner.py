@@ -20,12 +20,20 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import os
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 from behavior import RandomSource
 
 LOGGER = logging.getLogger(__name__)
+
+#: 持久化状态文件格式版本。
+STATE_VERSION: int = 1
 
 #: 人工基准档位。
 BASE_FACTOR: float = 1.0
@@ -65,6 +73,8 @@ class SceneTuner:
         cooldown_seconds: float = COOLDOWN_SECONDS,
         fail_threshold: int = FAIL_THRESHOLD,
         explore_probability: float = EXPLORE_PROBABILITY,
+        state_path: str | Path | None = None,
+        wall_clock: Callable[[], float] = time.time,
     ) -> None:
         if not tiers:
             raise ValueError("档位列表不能为空")
@@ -86,6 +96,13 @@ class SceneTuner:
         self._rng = rng if rng is not None else RandomSource()
         self._states = {factor: TierState() for factor in self._tiers}
         self._current = base_factor
+        # 熔断冷却必须落盘：重启进程不能绕过 5 分钟冷却。
+        self._state_path = None if state_path is None else Path(state_path)
+        self._wall_clock = wall_clock
+        # 载入时无法知道调用方的时钟原点（单调钟重启会归零），
+        # 因此先记「剩余秒数」，等第一次 is_available(now=...) 再换算。
+        self._pending_cooldown: dict[float, float] = {}
+        self._load_state()
 
     @property
     def tiers(self) -> tuple[float, ...]:
@@ -109,10 +126,16 @@ class SceneTuner:
         except KeyError as exc:
             raise ValueError(f"未知档位 {factor}，合法档位：{self._tiers}") from exc
 
+    @property
+    def state_path(self) -> Path | None:
+        """熔断状态持久化路径；None 表示仅内存。"""
+        return self._state_path
+
     def is_available(self, factor: float, *, now: float) -> bool:
         """该档位当前是否可用（1.0B 永远可用）。"""
         if factor == self._base:
             return True
+        self._consume_pending(factor, now)
         return self.state(factor).cooldown_until <= now
 
     def available_tiers(self, *, now: float) -> list[float]:
@@ -147,10 +170,13 @@ class SceneTuner:
             return False
         state.fail_streak += 1
         if state.fail_streak < self._fail_threshold:
+            self._save_state(now=now)
             return False
         state.cooldown_until = now + self._cooldown
         state.fail_streak = 0
         self._current = self._base
+        # 熔断立刻落盘：即使进程随后被杀，重启后冷却仍然有效。
+        self._save_state(now=now)
         LOGGER.warning(
             "档位 %s 连续失败 %d 次，冷却至 %.1fs，切回基准档",
             target,
@@ -158,6 +184,84 @@ class SceneTuner:
             state.cooldown_until,
         )
         return True
+
+    # ── 熔断状态持久化 ────────────────────────────────────────
+
+    def _consume_pending(self, factor: float, now: float) -> None:
+        """把「载入时记下的剩余秒数」换算成当前时钟域的到期时刻。"""
+        remaining = self._pending_cooldown.pop(factor, None)
+        if remaining is None:
+            return
+        self.state(factor).cooldown_until = now + max(0.0, float(remaining))
+
+    def _load_state(self) -> None:
+        path = self._state_path
+        if path is None or not path.is_file():
+            return
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            LOGGER.warning("读取档位熔断状态失败，按无冷却启动：%s", exc)
+            return
+        if not isinstance(raw, dict) or raw.get("version") != STATE_VERSION:
+            LOGGER.warning("档位熔断状态版本不匹配，忽略：%s", path)
+            return
+        try:
+            saved_at = float(raw.get("saved_at_wall", self._wall_clock()))
+        except (TypeError, ValueError):
+            saved_at = self._wall_clock()
+        elapsed = max(0.0, self._wall_clock() - saved_at)
+        tiers = raw.get("tiers", {})
+        if not isinstance(tiers, dict):
+            return
+        for key, payload in tiers.items():
+            try:
+                factor = float(key)
+            except (TypeError, ValueError):
+                continue
+            if factor not in self._states or not isinstance(payload, dict):
+                continue
+            state = self._states[factor]
+            state.score = float(payload.get("score", 0.0))
+            state.fail_streak = int(payload.get("fail_streak", 0))
+            remaining = float(payload.get("cooldown_remaining", 0.0)) - elapsed
+            if remaining > 0.0 and factor != self._base:
+                self._pending_cooldown[factor] = remaining
+        current = raw.get("current")
+        if isinstance(current, (int, float)) and float(current) in self._states:
+            self._current = float(current)
+        if self._pending_cooldown:
+            LOGGER.info("已恢复档位熔断状态：%d 个档位处于冷却", len(self._pending_cooldown))
+
+    def _save_state(self, *, now: float) -> None:
+        path = self._state_path
+        if path is None:
+            return
+        tiers: dict[str, dict[str, float | int]] = {}
+        for factor, state in self._states.items():
+            remaining = self._pending_cooldown.get(factor)
+            if remaining is None:
+                remaining = max(0.0, state.cooldown_until - now)
+            tiers[str(factor)] = {
+                "score": state.score,
+                "fail_streak": state.fail_streak,
+                "cooldown_remaining": float(remaining),
+            }
+        payload = {
+            "version": STATE_VERSION,
+            "saved_at_wall": self._wall_clock(),
+            "current": self._current,
+            "tiers": tiers,
+        }
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            os.replace(tmp, path)
+        except OSError as exc:
+            LOGGER.warning("写入档位熔断状态失败（冷却仍在内存生效）：%s", exc)
 
     # ── 内部选档 ──────────────────────────────────────────────
 
