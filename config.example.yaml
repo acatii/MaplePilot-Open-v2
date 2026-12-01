@@ -1,0 +1,22 @@
+# 复制为 config/local.yaml 后填写你自己的值；local.yaml 已被 .gitignore 排除。
+# 也可通过 MAPLEPILOT_HOME 指定私有数据根目录。
+home: "~/.maplepilot"
+
+window:
+  # 目标游戏窗口的标题关键字，请填写自己的客户端标题。
+  title_keyword: "YOUR_CLIENT_TITLE"
+
+input:
+  backend: "software"
+  hold_seconds_min: 0.04
+  hold_seconds_max: 0.20
+
+physics:
+  speed_percent: 100
+  jump_percent: 100
+  walk_speed_ref: 125.0
+  jump_speed_ref: 555.0
+  gravity_acc_ref: 2000.0
+
+calibration:
+  brake_safety_margin: 1.30

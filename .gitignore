@@ -1,0 +1,47 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.venv2/
+
+# 测试与工具缓存
+.tmp/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+junit*.xml
+test-results*.xml
+
+# 本地环境与编辑器
+.env
+.idea/
+.vscode/
+.project/
+.trae/
+*.log
+logs/
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# 游戏解包资源：由使用者从合法客户端自行生成，禁止入库
+knowledge/maps/beidou_raw/
+knowledge/maps/beidou_minimap.json
+data/legacy/
+map_visualization.png
+
+# 本地校准与个人数据
+config/local.toml
+config/local.yaml
+*.calibration.json
+data/recordings/
+data/screenshots/
+
+# 内部审计与挖掘记录不公开
+AI3_MINING_LOG.md
+docs/AI3_MINING_LOG.md

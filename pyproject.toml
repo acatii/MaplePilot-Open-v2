@@ -1,0 +1,88 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "maplepilot"
+version = "0.1.0"
+description = "YOUR_CLIENT_TITLE 冒险岛自动化 Agent（安全护栏 + 可维护骨架）"
+readme = "项目简报.md"
+requires-python = ">=3.11"
+dependencies = [
+    # MVP 唯一键鼠后端。版本约束：>=1.0.4,<1.1 —— 上游 PyPI 仅发布到 1.0.4，
+    # 且该库 API 稳定；限制在 1.0.x 线可避免未来 1.1 的破坏性变更。
+    # 平台标记：仅 Windows 安装（Linux CI 只跑 ruff + pytest，不装键鼠库）。
+    "pydirectinput>=1.0.4,<1.1; sys_platform == 'win32'",
+    # ONNX 推理运行时（阶段 3）。A 的 model.onnx 为 opset 12 / IR 7，
+    # onnxruntime 1.20+ 可稳定加载；上界 2.0 避免未来大版本 API 变更。
+    "onnxruntime>=1.20,<2.0",
+    # 张量运算与帧缓冲（阶段 3）。下界 1.26 兼容 Python 3.11；
+    # 上界 3.0 避免 numpy 3 的破坏性变更。
+    "numpy>=1.26,<3.0",
+    # perception/self_locator.py 用 OpenCV 做小地图灰框模板匹配与 HSV 黄点提取；用 headless 版，不需要 GUI。
+    "opencv-python-headless>=4.8,<6.0",
+]
+
+[project.optional-dependencies]
+# matplotlib 进 dev 组：tests/test_visualize_map.py 直接加载 scripts/visualize_map.py，
+# 而 CI 执行的是 `pip install -e ".[dev,probe]"`（不含 viz 组），
+# 只放在 viz 组会导致 CI 上该测试文件 collection 阶段 ModuleNotFoundError。
+# viz 组保留给"只想画图、不跑测试"的使用者。
+dev = ["ruff>=0.6.0", "pytest>=8.0.0", "matplotlib>=3.7,<4.0"]
+# 可选：读取 ONNX 图结构，用于把 ArgMax 之前的 logits 暴露出来计算真实置信度。
+# 缺失时 detector 仍可推理，只是 confidence 为 None（由 fusion 丢弃）。
+probe = ["onnx>=1.14"]
+# 可选：把解包地图画成 PNG（scripts/visualize_map.py）。
+# 只用于人工查看地图，运行闭环不需要它，因此不进主依赖。
+viz = ["matplotlib>=3.7,<4.0"]
+# 可选：读取参考数据源客户端（Reference-Client）的 WZ 数据，提取小地图 canvas。
+# YOUR_CLIENT_TITLE 的 .wz 被私有加密读不出；参考数据源是未加密的标准 WZ img，可作权威数据源。
+# wzpy 本体在 ${MAPLEPILOT_REFERENCE_ROOT} 参考库里（只读），这里只声明它运行时需要的加密库。
+# 运行闭环不依赖本组，缺失时 tools/beidou_extract.py 会给出明确报错。
+wz = ["pycryptodome>=3.19"]
+
+[tool.setuptools]
+packages = [
+    "core",
+    "input",
+    "capture",
+    "perception",
+    "spatial",
+    "decision",
+    "behavior",
+    "loop",
+    "safety",
+    "knowledge",
+    "quality",
+    "webui",
+    "cli",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+exclude = [
+    ".git",
+    ".trae",
+    ".project",
+    ".venv",
+    ".venv2",
+    ".tmp",
+    "build",
+    "dist",
+    "*.egg-info",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+"__init__.py" = ["E402"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+markers = [
+    "windows_smoke: Windows 平台冒烟（阶段 3 验证真实 GDI 截图链路与 ONNX 感知）",
+]
