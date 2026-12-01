@@ -77,6 +77,14 @@ def _read_text(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def _public_state_text() -> str:
+    """读取公开仓库状态快照；内部治理快照不随公开仓库分发时显式跳过。"""
+    path = ROOT / ".project" / "CURRENT_STATE.yaml"
+    if not path.is_file():
+        pytest.skip("公开仓库不包含内部治理快照 .project/CURRENT_STATE.yaml")
+    return _read_text(path)
+
+
 def _package_dirs() -> set[str]:
     """根目录下可导入的包目录（含 __init__.py，且不在隐藏目录中）。"""
     return {
@@ -179,7 +187,7 @@ def test_ci_covers_both_platforms() -> None:
 
 def test_current_state_contract() -> None:
     """CURRENT_STATE.yaml：阶段 = 阶段 4、安全模式 = CONTROLLED_EXECUTION。"""
-    text = _read_text(ROOT / ".project" / "CURRENT_STATE.yaml")
+    text = _public_state_text()
     assert "stage: stage4_spatial_decision" in text
     assert "safety_mode: CONTROLLED_EXECUTION" in text
 
@@ -259,7 +267,7 @@ def test_pydirectinput_confined_to_input_package() -> None:
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows 专用冒烟")
 def test_windows_placeholder_smoke() -> None:
     """Windows 冒烟：阶段 4 确认截图、感知与空间层已就绪（真实窗口冒烟需人工在场）。"""
-    state = _read_text(ROOT / ".project" / "CURRENT_STATE.yaml")
+    state = _public_state_text()
     assert "stage: stage4_spatial_decision" in state
     assert (ROOT / "capture" / "windows.py").is_file()
     assert (ROOT / "perception" / "detector.py").is_file()

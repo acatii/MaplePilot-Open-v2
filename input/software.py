@@ -83,39 +83,47 @@ class SoftwareInputBackend(InputBackend):
 
     def press(self, key: str) -> None:
         self._assert_running()
+        self._assert_unlocked()
         normalized = self._check_key(key)
         self._check_injection(self._pdi.keyDown(normalized), action="按下", key=normalized)
         self._pressed.add(normalized)
 
     def release(self, key: str) -> None:
         self._assert_running()
+        self._assert_unlocked()
         normalized = self._check_key(key)
         self._check_injection(self._pdi.keyUp(normalized), action="释放", key=normalized)
         self._pressed.discard(normalized)
 
     def move(self, x: int, y: int) -> None:
         self._assert_running()
+        self._assert_unlocked()
         px, py = self._check_point(x, y)
         self._pdi.moveTo(px, py, _pause=False)
 
     def click(self, x: int, y: int, button: str = "left") -> None:
         self._assert_running()
+        self._assert_unlocked()
         px, py = self._check_point(x, y)
         btn = self._check_button(button)
         self._pdi.click(x=px, y=py, button=btn, _pause=False)
+
+    def _release_all_physical(self) -> None:
+        """释放所有已按下的键；锁定路径也走这里，保证急停真的松手。"""
+        for key in sorted(self._pressed):
+            try:
+                if self._pdi.keyUp(key) is not True:
+                    LOGGER.warning(
+                        "释放按键 %r 未真正生效（底层返回 False/None，可能被 UIPI 拦截）", key
+                    )
+            except Exception as exc:  # noqa: BLE001 - 释放路径尽力而为，失败必须记录
+                LOGGER.warning("释放按键 %r 失败：%s", key, exc)
+        self._pressed.clear()
 
     def stop(self) -> None:
         if self._stopped:
             return
         self._mark_stopped()
-        for key in sorted(self._pressed):
-            try:
-                if self._pdi.keyUp(key) is not True:
-                    LOGGER.warning(
-                        "停止时释放按键 %r 未真正生效（底层返回 False/None，可能被 UIPI 拦截）", key
-                    )
-            except Exception as exc:  # noqa: BLE001 - 停止路径尽力释放，失败必须记录
-                LOGGER.warning("停止时释放按键 %r 失败：%s", key, exc)
         # 注意：stop 是收尾路径，即使底层释放失败也只记录不抛出，
         # 否则会掩盖触发 stop 的原始异常（例如 kill switch 的原因）。
-        self._pressed.clear()
+        self._release_all_physical()

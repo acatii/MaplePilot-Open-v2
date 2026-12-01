@@ -48,6 +48,14 @@ class InputBackendStoppedError(InputBackendError):
     """后端已 stop，拒绝任何后续输入（kill switch 触发后的状态）。"""
 
 
+class InputBackendLockedError(InputBackendError):
+    """后端已锁定，拒绝任何后续输入（F12 急停 / 失焦保护触发后的状态）。
+
+    锁与 stop 的区别：锁是**可恢复**的暂停，必须人工确认后 unlock；
+    stop 是终态，不可恢复。
+    """
+
+
 class InputInjectionError(InputBackendError):
     """底层注入失败：输入事件未真正进入系统输入流。
 
@@ -98,6 +106,8 @@ class InputBackend(abc.ABC):
         self._bounds = bounds
         self._supported_keys = DEFAULT_SUPPORTED_KEYS if supported_keys is None else supported_keys
         self._stopped = False
+        #: 原子布尔标志：必须先置 True 再释放按键，防止「刚释放又被按下」。
+        self._locked = False
 
     @property
     def bounds(self) -> ScreenBounds:
@@ -113,6 +123,25 @@ class InputBackend(abc.ABC):
     def stopped(self) -> bool:
         """是否已停止（停止后拒绝所有输入）。"""
         return self._stopped
+
+    @property
+    def locked(self) -> bool:
+        """是否已锁定（F12 急停 / 失焦保护生效中）。"""
+        return self._locked
+
+    def lock(self) -> None:
+        """原子急停：先置 locked，再释放所有已按下的键。
+
+        顺序不能反。若先 release 再 locked，两步之间进来的按键会被
+        「刚释放完又按下」，急停失效。locked 用单字节布尔，不包锁对象，
+        避免急停路径本身被死锁卡住。
+        """
+        self._locked = True
+        self._release_all_physical()
+
+    def unlock(self) -> None:
+        """解除锁定。只能由人工确认后调用，绝不自动恢复。"""
+        self._locked = False
 
     @abc.abstractmethod
     def press(self, key: str) -> None:
@@ -137,6 +166,17 @@ class InputBackend(abc.ABC):
     def _assert_running(self) -> None:
         if self._stopped:
             raise InputBackendStoppedError("后端已 stop，拒绝继续输入（kill switch 生效中）")
+
+    def _assert_unlocked(self) -> None:
+        if self._locked:
+            raise InputBackendLockedError("后端已锁定，拒绝继续输入（急停 / 失焦保护生效中）")
+
+    def _release_all_physical(self) -> None:  # noqa: B027 - 可选钩子，无状态子类无需实现
+        """释放所有已按下的物理键。
+
+        基类不持有按键状态，默认无操作；有状态的子类必须覆写。
+        ``lock()`` 先置 locked 再调用本方法，保证不会漏放按键。
+        """
 
     def _mark_stopped(self) -> None:
         self._stopped = True
