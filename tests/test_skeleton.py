@@ -57,7 +57,7 @@ IMPLEMENTED_PACKAGES = (
     # 2026-11-29：参考数据源客户端解包成功后，knowledge 有了第一个真实职责
     # ——存放权威游戏数据（物理常量、地图骨架、UI 素材）。
     # 这不是"业务逻辑实现"，而是数据资产，符合该包 README 写明的
-    # "怪物/地图数据"职责。见 docs/BEIDOU_ARCHITECTURE_PLAN.md。
+    # "怪物/地图数据"职责。
     "knowledge",
 )
 

@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "maplepilot"
 version = "0.1.0"
 description = "YOUR_CLIENT_TITLE 冒险岛自动化 Agent（安全护栏 + 可维护骨架）"
-readme = "项目简报.md"
+readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     # MVP 唯一键鼠后端。版本约束：>=1.0.4,<1.1 —— 上游 PyPI 仅发布到 1.0.4，

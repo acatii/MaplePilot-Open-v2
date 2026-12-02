@@ -34,7 +34,7 @@ IMPORT_ALIASES = {"cv2": "opencv-python-headless"}
 #: knowledge 于 2026-11-29 移出：参考数据源客户端解包成功后，该包有了第一个真实职责
 #: ——存放**权威游戏数据**（物理常量 knowledge/physics.py、地图数据
 #: knowledge/maps/）。这与"业务逻辑实现"不同，属于数据资产，符合该包
-#: README 里写明的"怪物/地图数据"职责。见 docs/BEIDOU_ARCHITECTURE_PLAN.md。
+#: README 里写明的"怪物/地图数据"职责。
 FUTURE_PACKAGES = (
     "quality",
     "webui",

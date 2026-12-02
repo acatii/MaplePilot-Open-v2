@@ -190,7 +190,10 @@ PROBES_REQUIRING_GUARD = (
     # 截图脚本也必须校验前台：截图截的是前台窗口，
     # 游戏在后台时截到的是别的窗口，会让"识别失败"变成假象。
     "capture_diagnose.py",
-    "minimap_box.py",
+    # 说明：小地图量取工具已统一到 tools/minimap_box.py（原 scripts/ 版
+    # 依赖 cv2.imshow 等 GUI API，headless 环境不可用，已删除）。
+    # 它不做交互、不按键，且用 WindowsCaptureProvider 按标题绑定窗口句柄截图，
+    # 后台窗口也能截到正确画面，因此不需要前台校验。
 )
 
 

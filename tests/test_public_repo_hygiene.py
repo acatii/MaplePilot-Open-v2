@@ -71,20 +71,77 @@ def test_no_absolute_windows_paths() -> None:
     assert not hits, "发现 Windows 本机路径：\n" + "\n".join(hits)
 
 
+#: 大小写不敏感组：真实客户端名与本机用户名。字符串拼接避免门禁自扫。
+CASE_INSENSITIVE_TERMS = (
+    "Maple" + "Star",
+    "Wings" + "MS",
+    "083" + "cn",
+    "北" + "斗",
+    "甜" + "菜",
+)
+
+#: 大小写敏感组：只拦品牌写法 BeiDou（B、D 同时大写）。
+#: beidou / BEIDOU / Beidou 是代码命名，天然放行，避免误伤公共 API。
+BRAND_TERM = "Bei" + "Dou"
+
+_CASE_INSENSITIVE_PATTERN = re.compile(
+    "|".join(re.escape(term) for term in CASE_INSENSITIVE_TERMS), re.IGNORECASE
+)
+_BRAND_PATTERN = re.compile(re.escape(BRAND_TERM))
+
+
+def _client_name_hits_in_text(text: str) -> list[tuple[int, str]]:
+    """返回 (行号, 命中文本)；每组都用 finditer 遍历整行所有匹配。"""
+    hits: list[tuple[int, str]] = []
+    for line_number, line in enumerate(text.splitlines(), start=1):
+        hits.extend(
+            (line_number, match.group(0))
+            for match in _CASE_INSENSITIVE_PATTERN.finditer(line)
+        )
+        hits.extend(
+            (line_number, match.group(0)) for match in _BRAND_PATTERN.finditer(line)
+        )
+    return hits
+
+
 def test_no_real_client_names() -> None:
-    # 英文精确匹配，避免把清单允许保留的 beidou 技术标识误判为客户端名称。
-    terms = (
-        "Maple" + "Star",
-        "Wings" + "MS",
-        "wings" + "ms",
-        "Bei" + "Dou",
-        "北" + "斗",
-        "083" + "cn",
-        "甜" + "菜",
-    )
-    pattern = re.compile("|".join(re.escape(term) for term in terms))
-    hits = _line_hits(pattern)
+    hits: list[str] = []
+    for path in _text_files():
+        relative = path.relative_to(ROOT).as_posix()
+        for line_number, term in _client_name_hits_in_text(
+            path.read_text(encoding="utf-8")
+        ):
+            hits.append(f"{relative}:{line_number}: {term}")
     assert not hits, "发现真实客户端名称或本机用户名：\n" + "\n".join(hits)
+
+
+def test_client_name_scanner_rules() -> None:
+    """门禁自检：品牌写法必拦，代码命名不得误伤。"""
+    intercepted = [
+        term for _line, term in _client_name_hits_in_text("maplestar WINGSMS BeiDou")
+    ]
+    assert intercepted == ["maplestar", "WINGSMS", "BeiDou"], intercepted
+
+    assert _client_name_hits_in_text("beidou BEIDOU Beidou") == []
+    assert (
+        _client_name_hits_in_text(
+            "DEFAULT_BEIDOU_DIR BeidouDataError BeidouMapLoader"
+        )
+        == []
+    )
+
+
+def test_tmp_directory_not_tracked() -> None:
+    """.tmp/ 是本地缓存，不得进入公开仓库。"""
+    result = subprocess.run(
+        ["git", "ls-files", ".tmp"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert result.stdout.strip() == "", f".tmp/ 不得被追踪：{result.stdout.splitlines()}"
 
 
 def test_no_public_ip_addresses() -> None:

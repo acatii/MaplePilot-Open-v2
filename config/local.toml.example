@@ -1,0 +1,225 @@
+# 复制为 config/local.toml 后按需修改（该文件已被 .gitignore 排除）。
+# 本模板字段与 config/default.toml 完全对齐；留空/删除某键即表示沿用默认值。
+
+# MaplePilot 默认配置（P0-1）
+#
+# 设计原则（详见 DESIGN_CONFIG.md）：
+#   1. 失败要响：未知键 / 类型不符 / 越界一律报错，绝不静默忽略或猜默认值。
+#   2. 只能收紧：安全上限写在代码常量里（core/config.py），配置只能让它更保守。
+#   3. 可审计：每个生效值都记录来源层（default / file / env / cli）。
+#
+# 格式选型：TOML（标准库 tomllib，零第三方依赖）。
+# 若将来换 YAML/JSON，只需改 core/config.py 里的 _read_mapping() 与文件名常量。
+#
+# 距离单位：除显式标注 px 的字段外，一律为游戏 world 单位（ADR-2）。
+
+[meta]
+# 配置结构版本。与 core/config.py 的 SUPPORTED_SCHEMA_VERSION 不匹配时直接报错，
+# 避免用新代码读旧配置导致语义漂移。
+schema_version = 1
+# 档案名，仅用于审计留痕与 A/B 标记；当前不做多档案切换。
+profile = "default"
+
+
+[window]
+# 窗口识别依据（ADR-6）：标题**包含**该关键字即可，大小写不敏感、位置不限。
+# 客户端标题带实时帧率后缀（如 'YOUR_CLIENT_TITLE-V1.33 (1.33.27) [33ms]'），
+# 精确匹配与前缀匹配都会随版本/帧率失效。
+title_keyword = "YOUR_CLIENT_TITLE"
+# 同关键字命中多个窗口时，取客户区面积最大者。
+# 实测本机同时存在游戏本体（1280x720）与启动器（980x640），只取枚举第一个会绑错。
+prefer_largest = true
+dpi_aware = true
+
+
+[capture]
+# windows = 真实 GDI 截图；mock = 确定性合成图案（测试用）
+provider = "windows"
+# 截图线程目标帧率
+target_fps = 20
+# ROI：**整行注释掉 = 全窗口**（TOML 没有 null 字面量，约定「键缺失 = 未设置」）。
+# 要限定区域时取消注释并写全四个字段：
+# roi = { left = 0, top = 0, width = 1280, height = 720 }
+
+
+[input]
+# software = pydirectinput；hardware / vm 为预留接口（MVP 不实现）
+backend = "software"
+# 切向时先松开反向键再按新方向（ADR-7：ChronoHelper 的 KeyStateManager 做法）。
+# 这是 RISK-DOWN-BLOCKED 的重点排查方向，实现见 P0-2。
+release_opposite_first = true
+
+[input.hold_seconds]
+# 单次按住时长的随机区间（秒）。hold_min 必须严格小于 hold_max。
+min = 0.04
+max = 0.20
+
+[input.timing]
+# 复合键与反向键的时序（毫秒）。来自《老玩家自动化脚本经验总结》。
+#
+# 这两个参数处理的是**相反**的两种场景，所以不能合成一个"按键间隔"：
+#
+#   overlap_ms      复合键重叠（跳+方向这类协同动作）
+#                   前一个键还没松开，后一个就要按下。
+#                   若先松后按，游戏收到的是"先停再跳"，跳跃变成原地跳。
+#                   允许区间 [20, 80]，越界报错。
+#
+#   opposite_gap_ms 反向键间隙（左切右这类互斥动作）
+#                   松开反向键后等待这么久再按新方向。
+#                   零间隙会被判为同时按下，方向可能不响应甚至卡住。
+#                   允许区间 [20, 70]，越界报错。
+#
+# 默认 40ms 是占位值，取两个区间的中位。真机若发现动作偏卡或偏飘，改这里即可。
+overlap_ms = 40
+opposite_gap_ms = 40
+
+[input.keymap]
+# 键位映射。左侧为语义名（代码里用的），右侧为实际按键（pydirectinput 键名）。
+# 占位值取自 ChronoHelper_v1.0.4 的 config_default.yaml 与现有脚本默认值，
+# 待总监提供真实游戏键位后再调整——改这个文件即可，无需改代码。
+left = "left"
+right = "right"
+up = "up"
+down = "down"
+# 跳跃键：YOUR_CLIENT_TITLE 里就是 ALT（老板 2026-11-28 确认）。
+# 下跳 = Down + Alt 同时按；爬绳 = 在绳子附近按 Up/Down。
+jump = "alt"
+attack = "shiftleft"
+attack2 = "d"
+pickup = "z"
+potion_hp = "2"
+potion_mp = "pagedown"
+
+
+[humanize]
+# 拟人化开关与随机种子。
+# seed 注释掉 = 真随机；写固定整数则完全可复现（调试/回归用）。当前固定为 0 便于测试。
+enabled = true
+seed = 0
+
+[humanize.profile]
+# 直接映射 behavior.BehaviorProfile 的字段。
+# 不变量：这里的键必须能被 BehaviorProfile(**profile) 无损构造（有测试守卫）。
+path_points = 24
+curvature = 0.28
+key_hold_base = 0.06
+key_hold_sigma = 0.35
+key_interval_base = 0.12
+key_interval_sigma = 0.30
+reaction_median = 0.22
+reaction_sigma = 0.35
+micro_pause_probability = 0.15
+micro_pause_min = 0.02
+micro_pause_max = 0.09
+
+
+[motion]
+# 运动物理模型（方案 B：持续按住 + 预测刹车）。
+#
+# 出处：AI3 src/vision/world_filter.py:76-90 与 no_minimap_lab/visual_motion.py:54。
+# 调研报告：docs/RESEARCH_HUMANIZED_MOTION_MODEL.md
+#
+# 这些参数决定"什么时候松手"。松早了走不到位，松晚了冲过头。
+# 默认值来自 AI3 实测标定，**改动前请先跑真机验证**。
+# 【2026-12-01 废弃】下面三项不再参与主循环刹车决策。
+# 速度一律来自被动实测（loop.motion_engine.PassiveSpeedEstimator），
+# 保留字段只为兼容旧配置文件；新配置可忽略它们。
+push_accel = 1500.0        # [废弃] 推力加速度 world px/s^2
+drag_accel = 900.0         # [废弃] 地面阻力加速度 world px/s^2
+max_speed = 125.0          # [废弃] 满速基准 world px/s
+speed_percent = 100.0      # 移速百分比（默认 100 = 人工基准，不跟个人装备）
+input_delay = 0.025        # 输入延迟补偿（秒）
+control_period = 0.016     # 控制周期（秒），每帧重新预测
+velocity_alpha = 0.2       # 速度 EMA 系数（新样本权重）：0.8 旧 + 0.2 新
+
+# 单次"持续按住"调用上限（秒）。超时强制松开重新定位，
+# 避免长距离盲走。看门狗在此之上再加 0.5 秒余量兜底。
+max_sustain_seconds = 2.0
+
+# 卡死判定：已持续按键 + 位置静止同时达到该时长才判卡住。
+# 对标 AI3 settings.py:127 的 stuck_s = 2.5。
+# 旧实现是"3 轮 x 100ms"≈0.3 秒，比 AI3 紧 8 倍，角色刚起步就被喊卡。
+stuck_timeout_s = 2.5
+# 卡死判定的位移阈值（小地图像素）。对标 AI3 machine.py:65 的 STUCK_EPS。
+stuck_eps_px = 0.004
+
+# 脱困第一级：反向走动的时长（秒）。
+escape_reverse_s = 0.4
+# 精调模式：误差小于该值（小地图像素）时改用点按而非持续按住。
+fine_tolerance_px = 3.0
+fine_press_s = 0.030
+fine_release_s = 0.045
+
+
+[perception]
+# 低于此置信度的结果不得触发输入（硬约束 5）。
+min_confidence = 0.60
+# 多源融合去重的 IoU 阈值。
+iou_threshold = 0.45
+# 相对项目根的路径；文件不存在时加载阶段不报错（数据可能未就绪），由使用方判断。
+onnx_model = "data/legacy/model.onnx"
+templates_dir = "data/legacy/monster_templates"
+
+
+[spatial]
+minimap_side_px = 200
+# contain = 保持宽高比填充；stretch = 拉伸填满
+fit_mode = "contain"
+
+[spatial.calibration]
+# 【重要】TOML 没有 null 字面量，本项目的约定是：**键缺失 = 未设置**。
+# 因此「未标定」的表达方式是**把下面四行全部删掉或注释掉**，
+# 此时 SpatialConfig.calibration is None，调用方必须注入 UncalibratedMinimapMapper，
+# to_world() 抛 NotCalibratedError —— 绝不在这里补一个"看起来合理"的默认值。
+#
+# 下面的值构成"恒等标定"（像素 == world），**只用于跑通链路，不是真实标定**。
+# 真实闭环必须用 scripts/calibrate_minimap.py --point 的实测反解值替换。
+origin_x = 0.0
+origin_y = 0.0
+scale_x = 1.0
+scale_y = 1.0
+
+
+[tactical]
+# 战术层距离，一律 world 单位（ADR-2）。
+# 下列数值为行业常识占位值，待总监用真实游戏数据替换。
+attack_range = 120.0
+safe_distance = 60.0
+approach_deadzone = 15.0
+
+
+[safety]
+# 安全模式：CONTROLLED_EXECUTION（受控执行）
+mode = "CONTROLLED_EXECUTION"
+# 每秒最大动作数。代码硬上限 HARD_MAX_ACTIONS_PER_SECOND = 12，
+# 配置只能 <= 12；写 50 会直接报错，而不是静默取 12。
+max_actions_per_second = 8
+require_confirmation = false
+kill_switch_hotkey = "f12"
+# 追加禁用键。只能追加，不能删减基线（基线见 core/config.py 的 HARD_FORBIDDEN_KEYS）。
+extra_forbidden_keys = []
+
+
+[loop]
+# 循环迭代上限。代码硬上限 HARD_MAX_ITERATIONS = 5，配置只能调小。
+max_iterations = 5
+hp_potion_percent = 45
+mp_potion_percent = 10
+
+[[loop.buffs]]
+# 定时 Buff 列表。interval_seconds 为两次施放间隔。
+key = "="
+interval_seconds = 1350
+enabled = true
+
+[[loop.buffs]]
+key = "-"
+interval_seconds = 150
+enabled = true
+
+
+[logging]
+# DEBUG / INFO / WARNING / ERROR / CRITICAL
+level = "INFO"
+# 审计日志路径（相对项目根）。注释掉表示不写审计文件。
+audit_path = ".tmp/audit.jsonl"
