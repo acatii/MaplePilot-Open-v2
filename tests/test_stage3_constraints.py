@@ -91,17 +91,42 @@ def test_perception_does_not_import_decision_layers() -> None:
     assert offenders == [], f"perception 依赖了决策/执行层：{offenders}"
 
 
+#: V4 起允许保留的 YOLO **接口空壳**文件（只有数据结构 + 返回空列表）。
+YOLO_INTERFACE_FILES: frozenset[str] = frozenset({"perception/yolo.py"})
+
+#: 即便在空壳文件里，也严禁出现真实推理依赖。
+YOLO_IMPLEMENTATION_TOKENS: tuple[str, ...] = (
+    "ultralytics",
+    "yolov5",
+    "yolov8",
+    "import yolo",
+    "from yolo",
+    "torch",
+)
+
+
 def test_no_yolo_anywhere() -> None:
-    """硬约束 6：MVP 阶段禁止引入 YOLO。"""
+    """硬约束 6：MVP 禁止**实现** YOLO；V4 起只允许空壳接口文件存在。
+
+    原门禁一刀切禁止 "yolo" 字样，与 V4「预留 YOLO 接口空壳」的指令冲突。
+    现在区分两件事：
+    - 除 ``perception/yolo.py`` 外，任何 .py 出现 yolo/ultralytics/yolov5/yolov8 仍然失败；
+    - 空壳文件本身也严禁真实推理依赖（ultralytics / torch / import yolo 等）。
+    """
     offenders = []
     for path in _python_files():
-        if path.relative_to(ROOT).parts[0] == "tests":
+        relative = path.relative_to(ROOT)
+        if relative.parts[0] == "tests":
             continue
         text = path.read_text(encoding="utf-8").lower()
-        for token in ("yolo", "ultralytics", "yolov5", "yolov8"):
+        if relative.as_posix() in YOLO_INTERFACE_FILES:
+            tokens = YOLO_IMPLEMENTATION_TOKENS
+        else:
+            tokens = ("yolo", "ultralytics", "yolov5", "yolov8")
+        for token in tokens:
             if token in text:
-                offenders.append(f"{path.relative_to(ROOT)}: {token}")
-    assert offenders == [], f"出现 YOLO 引用：{offenders}"
+                offenders.append(f"{relative}: {token}")
+    assert offenders == [], f"出现 YOLO 实现引用：{offenders}"
 
 
 def test_stage3_modules_exist() -> None:

@@ -25,12 +25,15 @@ LOGGER = logging.getLogger(__name__)
 #: F12 的虚拟键码。
 VK_F12: int = 0x7B
 
+#: F9 的虚拟键码（《边玩边录地图生成器》的开始/结束键，避开 F12 急停）。
+VK_F9: int = 0x78
+
 #: 失焦检测周期上限（秒）。V3.3 要求 ≤ 0.2s。
 MAX_FOCUS_CHECK_INTERVAL: float = 0.2
 
 
-def _f12_pressed() -> bool:
-    """查询 F12 是否处于按下状态（仅 Windows；其他平台恒为 False）。
+def key_pressed(vk: int) -> bool:
+    """查询任意虚拟键是否处于按下状态（仅 Windows；其他平台恒为 False）。
 
     用 ``GetAsyncKeyState`` 而不是 RegisterHotKey：
     前者不依赖窗口焦点，也不需要消息循环，轮询即可，更符合本项目的
@@ -40,9 +43,19 @@ def _f12_pressed() -> bool:
         import ctypes
 
         user32 = ctypes.WinDLL("user32", use_last_error=True)
-        return bool(user32.GetAsyncKeyState(VK_F12) & 0x8000)
+        return bool(user32.GetAsyncKeyState(int(vk)) & 0x8000)
     except (OSError, AttributeError):
         return False
+
+
+def f9_pressed() -> bool:
+    """查询 F9（录图工具开始/结束键）是否按下。"""
+    return key_pressed(VK_F9)
+
+
+def _f12_pressed() -> bool:
+    """查询 F12 是否处于按下状态（仅 Windows；其他平台恒为 False）。"""
+    return key_pressed(VK_F12)
 
 
 class EmergencyStopGuard:
