@@ -305,6 +305,9 @@ def main(argv: list[str] | None = None) -> int:
             limits=limits,
             key_state=wiring.key_state,
             watchdog=wiring.watchdog,
+            # 保命层：血条读取器与守卫由 wiring 统一装配（未注入时内部跳过）。
+            hp_reader=wiring.hp_reader,
+            survival=wiring.survival,
         )
         rng = random.Random(args.seed)
         current = None

@@ -423,8 +423,8 @@ class LoopConfig:
     """无人值守循环参数。"""
 
     max_iterations: int = 5
-    hp_potion_percent: int = 45
-    mp_potion_percent: int = 10
+    hp_potion_percent: int = 50
+    mp_potion_percent: int = 50
     buffs: tuple[Mapping[str, Any], ...] = ()
 
     def __post_init__(self) -> None:
@@ -441,9 +441,9 @@ class LoopConfig:
             ("hp_potion_percent", self.hp_potion_percent),
             ("mp_potion_percent", self.mp_potion_percent),
         ):
-            if not 0 <= value <= 100:
+            if not 10 <= value <= 90:
                 raise ConfigValueError(
-                    f"配置项 'loop.{name}' 必须落在 [0, 100]，实际 {value}"
+                    f"配置项 'loop.{name}' 必须落在 [10, 90]，实际 {value}"
                 )
         for index, buff in enumerate(self.buffs):
             key = buff.get("key")
@@ -1038,10 +1038,10 @@ def _build_loop(raw: Mapping[str, Any]) -> LoopConfig:
     return LoopConfig(
         max_iterations=_require_int(table.get("max_iterations", 5), "loop.max_iterations"),
         hp_potion_percent=_require_int(
-            table.get("hp_potion_percent", 45), "loop.hp_potion_percent"
+            table.get("hp_potion_percent", 50), "loop.hp_potion_percent"
         ),
         mp_potion_percent=_require_int(
-            table.get("mp_potion_percent", 10), "loop.mp_potion_percent"
+            table.get("mp_potion_percent", 50), "loop.mp_potion_percent"
         ),
         buffs=tuple(dict(buff) for buff in buffs_raw),
     )
@@ -1368,14 +1368,16 @@ def validate_config(config: AppConfig) -> list[str]:
             "首次上机建议降到 5 以下或打开 require_confirmation",
         )
 
-    # ---- 循环：喝药阈值必须满足 hp > mp 的常识约束 ----
-    if config.loop.hp_potion_percent <= config.loop.mp_potion_percent:
+    # ---- 循环：只对"HP 阈值反而低于 MP"这种明显反了的组合告警 ----
+    # 默认值是 50/50（两者都取中位），相等是**有意为之**，不算异常；
+    # 只有 hp < mp 时才是真的写反了。
+    if config.loop.hp_potion_percent < config.loop.mp_potion_percent:
         _add(
             SEVERITY_WARNING,
             "loop",
-            f"hp_potion_percent={config.loop.hp_potion_percent} 不大于 "
+            f"hp_potion_percent={config.loop.hp_potion_percent} 低于 "
             f"mp_potion_percent={config.loop.mp_potion_percent}，"
-            "通常 HP 阈值应高于 MP 阈值",
+            "通常 HP 阈值不应低于 MP 阈值",
         )
 
     return problems

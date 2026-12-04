@@ -17,7 +17,7 @@ from loop.position_tracker import (
 )
 
 STEP = 15.85
-V_MAX = 125.0 * 103.0 / 100.0
+V_MAX = 125.0 * 100.0 / 100.0
 
 
 def _tracker(**kwargs) -> PositionTracker:
@@ -39,8 +39,8 @@ def test_default_reanchor_steps_is_two() -> None:
 
 
 def test_v_max_matches_measured_value() -> None:
-    """满速必须等于我们实测的 128.75 world px/s。"""
-    assert PositionTrackerConfig().v_max == pytest.approx(128.75)
+    """默认移速 100% 时满速 = 125.0 world px/s（与 default.toml 对齐）。"""
+    assert PositionTrackerConfig().v_max == pytest.approx(125.0)
 
 
 @pytest.mark.parametrize(

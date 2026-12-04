@@ -24,6 +24,7 @@ from core import (
     ConfigNotFoundError,
     ConfigSchemaError,
     ConfigValueError,
+    LoopConfig,
     assert_known_keys,
     deep_merge_with_provenance,
     dump_config,
@@ -542,3 +543,30 @@ def test_config_error_hierarchy() -> None:
     """所有配置异常都必须继承 ConfigError，便于调用方统一捕获。"""
     for cls in (ConfigNotFoundError, ConfigSchemaError, ConfigValueError):
         assert issubclass(cls, ConfigError)
+
+
+# ---------------------------------------------------------------- 喝药阈值（2A-1）
+
+
+def test_loop_potion_defaults_are_fifty() -> None:
+    """默认喝药阈值对齐 default.toml：HP 50 / MP 50。"""
+    loop = LoopConfig()
+    assert loop.hp_potion_percent == 50
+    assert loop.mp_potion_percent == 50
+
+
+@pytest.mark.parametrize("value", [10, 90])
+def test_loop_potion_accepts_boundaries(value: int) -> None:
+    """允许区间是闭区间 [10, 90]，两端都必须可用。"""
+    loop = LoopConfig(hp_potion_percent=value, mp_potion_percent=value)
+    assert loop.hp_potion_percent == value
+    assert loop.mp_potion_percent == value
+
+
+@pytest.mark.parametrize("value", [9, 91, 0, 100])
+def test_loop_potion_rejects_out_of_range(value: int) -> None:
+    """越界必须报配置错误，不能静默钳制。"""
+    with pytest.raises(ConfigValueError):
+        LoopConfig(hp_potion_percent=value)
+    with pytest.raises(ConfigValueError):
+        LoopConfig(mp_potion_percent=value)

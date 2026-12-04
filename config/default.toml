@@ -200,8 +200,9 @@ extra_forbidden_keys = []
 [loop]
 # 循环迭代上限。代码硬上限 HARD_MAX_ITERATIONS = 5，配置只能调小。
 max_iterations = 5
-hp_potion_percent = 45
-mp_potion_percent = 10
+# 喝药阈值（血量/蓝量百分比）。允许区间 [10, 90]，越界报配置错误。
+hp_potion_percent = 50
+mp_potion_percent = 50
 
 [[loop.buffs]]
 # 定时 Buff 列表。interval_seconds 为两次施放间隔。

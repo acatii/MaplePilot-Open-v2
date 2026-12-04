@@ -68,6 +68,7 @@ from .motion_engine import (
     PassiveSpeedEstimator,
 )
 from .position_tracker import PositionTracker, PositionTrackerConfig
+from .survival import SurvivalGuard
 
 LOGGER = logging.getLogger(__name__)
 
@@ -908,6 +909,7 @@ class ClosedLoopRunner:
         idle_controller: IdleController | None = None,
         sample_gate: CleanWindowGate | None = None,
         hp_reader: Callable[[Frame], float | None] | None = None,
+        survival: SurvivalGuard | None = None,
         interrupt_sources: Iterable[InterruptSource] = (),
     ) -> None:
         if not isinstance(capture, CaptureProvider):
@@ -966,6 +968,10 @@ class ClosedLoopRunner:
             )
         if hp_reader is not None and not callable(hp_reader):
             raise LoopError(f"hp_reader 必须可调用或 None，实际：{type(hp_reader).__name__}")
+        if survival is not None and not isinstance(survival, SurvivalGuard):
+            raise LoopError(
+                f"survival 必须是 SurvivalGuard 或 None，实际：{type(survival).__name__}"
+            )
         # keymap：语义名 -> 物理键名。**脱困键必须从这里读**。
         #
         # 【2026-11-29 真机事故】旧代码用模块级常量 DEFAULT_JUMP_KEY="space"
@@ -1062,6 +1068,11 @@ class ClosedLoopRunner:
         self._tuner = tuner
         self._idle = idle_controller
         self._hp_reader = hp_reader
+        # 保命层（血条自检 + 低血喝药）：逻辑全在 loop/survival.py，
+        # runner 只在两个锚点做胶水调用。
+        self._survival = survival
+        #: 最近一次定位成功时使用的那帧截图（供锚点 2 复用，避免重复抓帧）。
+        self._last_locate_frame: Frame | None = None
         self._interrupt_sources = tuple(interrupt_sources)
         # 是否启用"持续按住 + 预测刹车"（方案 B）。
         #
@@ -1206,6 +1217,16 @@ class ClosedLoopRunner:
                 if fix is None:
                     LOGGER.warning("第 %d 次循环定位失败：%s", index, failure)
                     return self._stop(False, str(failure), steps, None)
+                # 保命层（锚点 2a）：复用定位那一帧做血条自检。
+                action = (
+                    None
+                    if self._survival is None
+                    else self._survival.check(self._last_locate_frame)
+                )
+                if action is not None and action.needs_relocalize:
+                    LOGGER.warning("第 %d 次循环血条不可信，强制重新定位", index)
+                    fix = None
+                    continue
 
             dx = goal.x - fix.world.x
             dy = goal.y - fix.world.y
@@ -1297,6 +1318,12 @@ class ClosedLoopRunner:
                 )
                 LOGGER.warning("第 %d 次循环按键后无法重新定位：%s", index, failure)
                 return self._stop(False, str(failure), steps, fix.world)
+            # 保命层（锚点 2b）：按键后这一帧同样做血条自检。
+            survival_after = (
+                None
+                if self._survival is None
+                else self._survival.check(self._last_locate_frame)
+            )
 
             # 卡住判定：world 坐标是**整数**，而实测小地图 1 像素≈15.9 世界单位，
             # 亚像素级的真实移动会被取整吃掉——只看 world 会把"慢速移动"误判成
@@ -1506,7 +1533,12 @@ class ClosedLoopRunner:
                         after_dy,
                     )
                     return self._stop(True, STOP_ARRIVED_SUBPIXEL, steps, after.world)
-                fix = after
+                # 血条不可信时下一轮必须重新定位，不能拿这一帧的坐标继续走。
+                fix = (
+                    None
+                    if survival_after is not None and survival_after.needs_relocalize
+                    else after
+                )
                 continue
 
             # 卡住：world 与小地图像素都没动 -> 先尝试"按上跨台阶"，再小跳。
@@ -1647,6 +1679,8 @@ class ClosedLoopRunner:
     def _locate_world(self) -> _Fix:
         """截图 -> 定位小地图与黄点 -> 换算 world 坐标（低置信度直接拒绝）。"""
         frame: Frame = self._capture.grab()
+        # 锚点 2 复用同一帧做保命检查：定位链路不额外抓帧（一帧只读一次）。
+        self._last_locate_frame = frame
         position = self._locator.locate(frame)
         if not position.is_confident(self._min_confidence):
             raise LoopLocateError(
@@ -2005,12 +2039,25 @@ class ClosedLoopRunner:
                 jump_pressed = snapshot is not None and "jump" in getattr(
                     snapshot, "pressed_semantic", ()
                 )
+                # 保命层（锚点 1）：本帧只读一次血条，采样窗口与保命层共用。
+                hp_ratio = self._read_hp(frame)
+                survival_action = (
+                    None
+                    if self._survival is None
+                    else self._survival.check(frame, hp_ratio=hp_ratio)
+                )
+                if survival_action is not None and survival_action.triggered:
+                    # 抢占：先松开当前方向键，再交给外层重新评估。
+                    if pressed_key is not None:
+                        self._release_semantic(pressed_key)
+                        pressed_key = None
+                    return held_total
                 window = self._sample_gate.observe(
                     minimap_x=position.minimap_x,
                     minimap_y=position.minimap_y,
                     direction=direction,
                     jump_pressed=jump_pressed,
-                    hp_ratio=self._read_hp(frame),
+                    hp_ratio=hp_ratio,
                 )
                 self._speed_estimator.update(
                     direction=direction, x=current_x, now=now, clean=window.clean

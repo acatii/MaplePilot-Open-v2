@@ -27,9 +27,11 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final
 
+from capture.provider import Frame, Roi
 from core.config import AppConfig
 from decision.scene_tuner import SceneTuner
 from input.backend import InputBackend, ScreenBounds
@@ -40,6 +42,7 @@ from input.key_state import DEFAULT_AXIS_GROUPS, KeyStateManager
 # 不必自己去 import runner 的内部结构（保持分层）。
 from loop.motion_engine import MotionEngine, MotionProfile, PassiveSpeedEstimator
 from loop.runner import LoopLimits, MotionConfig  # noqa: E402
+from loop.survival import HealthMonitor, SurvivalGuard
 from safety.validator import RateLimitConfig, SafetyValidator
 from safety.watchdog import KeyWatchdog, WatchdogConfig
 
@@ -75,6 +78,15 @@ class RuntimeWiring:
     motion_engine: MotionEngine | None = None
     #: 分场景档位学习器（带磁盘熔断状态），主循环动作选择使用。
     scene_tuner: SceneTuner | None = None
+    #: 保命层：血条自检 + 低血喝药（未注入 hp_reader 时内部安全跳过）。
+    health_monitor: HealthMonitor | None = None
+    survival: SurvivalGuard | None = None
+    #: 血条读取器（由入口注入；未注入时保命层整体跳过）。
+    hp_reader: Callable[[Frame], float | None] | None = None
+    #: 血条 ROI：白边自检只喂这块裁剪图，未注入时跳过白边校验。
+    hp_roi: Roi | None = None
+    #: MP 读取器：本轮只做参数预留，不做图像识别。
+    mp_reader: Callable[[Frame], float | None] | None = None
 
     def describe(self) -> str:
         """人类可读描述，供启动日志使用。"""
@@ -183,7 +195,13 @@ def build_watchdog(config: AppConfig, key_state: KeyStateManager) -> KeyWatchdog
 
 
 def wire_runtime(
-    config: AppConfig, *, bounds: ScreenBounds | None = None
+    config: AppConfig,
+    *,
+    bounds: ScreenBounds | None = None,
+    hp_reader: Callable[[Frame], float | None] | None = None,
+    hp_roi: Roi | None = None,
+    hp_cropper: Callable[[Frame], object] | None = None,
+    mp_reader: Callable[[Frame], float | None] | None = None,
 ) -> RuntimeWiring:
     """一次性装配全部运行时依赖。
 
@@ -213,6 +231,15 @@ def wire_runtime(
     # kill switch 必须真的能停住后端：装配时自动绑定，调用方无需记得绑。
     validator.bind_backend(backend)
 
+    health_monitor = build_health_monitor(config)
+    survival = build_survival(
+        config,
+        key_state=key_state,
+        hp_reader=hp_reader,
+        hp_roi=hp_roi,
+        hp_cropper=hp_cropper,
+    )
+
     wiring = RuntimeWiring(
         backend=backend,
         validator=validator,
@@ -221,6 +248,11 @@ def wire_runtime(
         config_source=_describe_source(config),
         motion_engine=build_motion_engine(config),
         scene_tuner=build_scene_tuner(config),
+        health_monitor=health_monitor,
+        survival=survival,
+        hp_reader=hp_reader,
+        hp_roi=hp_roi,
+        mp_reader=mp_reader,
     )
     LOGGER.info("运行时装配完成：%s", wiring.describe())
     return wiring
@@ -271,6 +303,40 @@ def build_scene_tuner(config: AppConfig) -> SceneTuner:
     """
     state_path = config.root / ".tmp" / "scene_tuner_state.json"
     return SceneTuner(state_path=state_path)
+
+
+def build_health_monitor(config: AppConfig) -> HealthMonitor:
+    """按配置构造保命层血线。
+
+    HP 喝药阈值直接复用 ``loop.hp_potion_percent``（50 表示 50%）；
+    危险血线沿用 ``survival.CRITICAL_HP_RATIO``，并夹到不高于低血线，
+    保证配置允许的最小值 10% 也能构造出合法的 HealthMonitor。
+    """
+    low = float(config.loop.hp_potion_percent) / 100.0
+    critical = min(0.2, low)
+    return HealthMonitor(low_ratio=low, critical_ratio=critical)
+
+
+def build_survival(
+    config: AppConfig,
+    *,
+    key_state: KeyStateManager,
+    hp_reader: Callable[[Frame], float | None] | None = None,
+    hp_roi: Roi | None = None,
+    hp_cropper: Callable[[Frame], object] | None = None,
+) -> SurvivalGuard:
+    """构造保命层守卫。
+
+    ``hp_reader`` 为 None 时守卫内部整体跳过；``hp_roi`` / ``hp_cropper``
+    都未提供时跳过白边校验（绝不拿整帧去跑白边判据）。
+    """
+    return SurvivalGuard(
+        build_health_monitor(config),
+        hp_reader=hp_reader,
+        hp_roi=hp_roi,
+        hp_cropper=hp_cropper,
+        key_state=key_state,
+    )
 
 
 def build_loop_limits(config: AppConfig) -> LoopLimits:

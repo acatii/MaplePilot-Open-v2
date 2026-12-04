@@ -630,6 +630,9 @@ def main(argv: list[str] | None = None) -> int:
             motion_engine=build_motion_engine(app_config),
             # 分场景档位学习器：动作选择 + 熔断冷却（状态落盘）。
             tuner=build_scene_tuner(app_config),
+            # 保命层：血条读取器与守卫由 wiring 统一装配（未注入时内部跳过）。
+            hp_reader=wiring.hp_reader,
+            survival=wiring.survival,
         )
         try:
             result = runner.run(args.goal)

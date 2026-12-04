@@ -82,8 +82,8 @@ class PositionTrackerConfig:
     drag_accel: float = 900.0
     #: 满速基准（world px/s）。
     max_speed: float = 125.0
-    #: 移速百分比（103 为实测值）。
-    speed_percent: float = 103.0
+    #: 移速百分比。默认 100 = 人工基准，与 config/default.toml 的 motion.speed_percent 对齐。
+    speed_percent: float = 100.0
     #: 量化步长（world px per minimap px）。
     measurement_step_px: float = DEFAULT_MEASUREMENT_STEP_PX
     #: 稀疏校正阈值倍数。
