@@ -58,6 +58,13 @@ from .runner import (
     LoopLocateError,
     LoopStep,
 )
+from .scroll_locator import (
+    DEFAULT_LOW_SCORE,
+    DEFAULT_PAUSE_AFTER_S,
+    ScrollAwareLocator,
+    ScrollLocateResult,
+    ScrollLocatorError,
+)
 from .wiring import (
     DEFAULT_BOUNDS,
     RuntimeWiring,
@@ -90,6 +97,12 @@ __all__ = [
     "STOP_NOT_CALIBRATED",
     "STOP_PLAN_FAILED",
     "STOP_STUCK",
+    # 2A-2：滚动感知定位器
+    "DEFAULT_LOW_SCORE",
+    "DEFAULT_PAUSE_AFTER_S",
+    "ScrollAwareLocator",
+    "ScrollLocateResult",
+    "ScrollLocatorError",
     "CharacterLocator",
     "ClosedLoopResult",
     "ClosedLoopRunner",
